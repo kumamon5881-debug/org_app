@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>収納アプリ</title>
+  <style>
+    :root{
+      --bg:#f7f8fb; --card:#fff; --primary:#4a90e2; --muted:#8b95a6; --radius:12px;
+      font-family: "Helvetica Neue", Arial, sans-serif;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:#222;min-height:100vh;display:flex;flex-direction:column;}
+    header{display:flex;align-items:center;gap:12px;padding:12px 14px;background:transparent;}
+    .home{width:44px;height:44px;border-radius:10px;background:var(--card);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(20,30,60,0.06);cursor:pointer;}
+    .title{font-weight:700;font-size:16px;}
+    main{padding:10px 12px 80px;flex:1;overflow:auto;}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+    .box-card, .item-card{
+      background:var(--card);border-radius:10px;overflow:hidden;position:relative;
+      box-shadow:0 6px 18px rgba(20,30,60,0.04);cursor:pointer;
+      display:flex;flex-direction:column;height:120px;
+    }
+    .box-card img, .item-card img{width:100%;height:100%;object-fit:cover;display:block;}
+    .card-overlay{position:absolute;left:8px;top:8px;background:rgba(0,0,0,0.45);color:#fff;padding:6px 8px;border-radius:8px;font-size:12px;}
+    .fab{position:fixed;right:18px;bottom:18px;background:var(--primary);color:#fff;border-radius:14px;padding:12px 14px;font-weight:700;box-shadow:0 10px 30px rgba(40,80,160,0.18);cursor:pointer;}
+    /* 大きい写真画面 */
+    .detail{
+      display:none;flex-direction:column;align-items:center;padding:12px;
+    }
+    .detail .photo{width:100%;height:48vh;background:#ddd center/cover no-repeat;border-radius:12px;box-shadow:0 8px 24px rgba(20,30,60,0.08);margin-bottom:14px;}
+    .big-btn{
+      background:linear-gradient(180deg,var(--card),#fbfdff);border-radius:14px;padding:14px 18px;font-size:16px;font-weight:700;
+      box-shadow:0 6px 18px rgba(30,50,90,0.06);border:1px solid rgba(0,0,0,0.04);color:var(--primary);text-align:center;width:80%;
+    }
+    /* モーダル */
+    .modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,12,20,0.45);z-index:60;}
+    .modal .panel{background:var(--card);padding:16px;border-radius:12px;min-width:280px;max-width:92%;box-shadow:0 12px 40px rgba(10,20,40,0.2);}
+    /* 長押し選択スタイル */
+    .selected{outline:3px solid rgba(74,144,226,0.18);transform:scale(0.995);}
+    /* small helpers */
+    .row{display:flex;gap:8px;align-items:center;}
+    .muted{color:var(--muted);font-size:13px;}
+    @media(min-width:720px){
+      .box-card, .item-card{height:140px;}
+      .detail .photo{height:56vh;}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div id="homeBtn" class="home" title="ホームに戻る">🏠</div>
+    <div class="title">収納アプリ</div>
+  </header>
+
+  <main id="main">
+    <!-- 初期はモードに応じて表示 -->
+    <section id="boxesView" class="view">
+      <div class="row" style="justify-content:space-between;margin:8px 0;">
+        <div class="muted">収納ボックス（撮影順）</div>
+        <div class="muted">長押しで削除</div>
+      </div>
+      <div id="boxesGrid" class="grid"></div>
+    </section>
+
+    <section id="itemsView" class="view" style="display:none;">
+      <div class="row" style="justify-content:space-between;margin:8px 0;">
+        <div class="muted">中身一覧（撮影順）</div>
+        <div class="muted">長押しで移動・削除</div>
+      </div>
+      <div id="itemsGrid" class="grid"></div>
+    </section>
+
+    <section id="detailView" class="detail">
+      <div id="detailPhoto" class="photo"></div>
+      <button id="seeBoxBtn" class="big-btn">保管場所を見る</button>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" aria-hidden="true">
+    <div class="panel" role="dialog" aria-modal="true">
+      <div id="modalContent"></div>
+      <div style="text-align:right;margin-top:12px;">
+        <button id="modalClose" class="big-btn" style="width:auto;padding:8px 12px;font-size:14px;background:#f3f6fb;color:var(--primary);">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="fab" class="fab" title="新規追加">＋ 写真を追加</div>
+
+  <input id="fileInput" type="file" accept="image/*" style="display:none" />
+
+  <script>
+  /* -------------------------
+     簡易データモデル（ブラウザメモリ）
+     実装のポイント：
+     - 写真ファイルは端末のファイルアプリで管理する想定
+     - Web側はファイル参照（FileオブジェクトやObjectURL）を扱う
+     - 永続保存はIndexedDBやサーバを使うが、今回はUI動作確認用にメモリで保持
+     -------------------------*/
+  (function(){
+    const params = new URLSearchParams(location.search);
+    const startMode = params.get('mode') || 'boxes'; // boxes or items
+    const boxesGrid = document.getElementById('boxesGrid');
+    const itemsGrid = document.getElementById('itemsGrid');
+    const boxesView = document.getElementById('boxesView');
+    const itemsView = document.getElementById('itemsView');
+    const detailView = document.getElementById('detailView');
+    const detailPhoto = document.getElementById('detailPhoto');
+    const seeBoxBtn = document.getElementById('seeBoxBtn');
+    const modal = document.getElementById('modal');
+    const modalContent = document.getElementById('modalContent');
+    const modalClose = document.getElementById('modalClose');
+    const fileInput = document.getElementById('fileInput');
+    const fab = document.getElementById('fab');
+    const homeBtn = document.getElementById('homeBtn');
+
+    // サンプルデータ（実際はユーザーが撮影して追加）
+    let boxes = []; // {id, url, createdAt}
+    let items = []; // {id, url, boxId, createdAt}
+
+    // ユーティリティ
+    const uid = ()=>Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+
+    // 初期表示モード
+    function showMode(mode){
+      boxesView.style.display = mode==='boxes' ? '' : 'none';
+      itemsView.style.display = mode==='items' ? '' : 'none';
+      detailView.style.display = 'none';
+    }
+    showMode(startMode);
+
+    // グリッド描画
+    function renderBoxes(){
+      boxesGrid.innerHTML = '';
+      boxes.slice().reverse().forEach(b=>{
+        const el = document.createElement('div');
+        el.className = 'box-card';
+        el.dataset.id = b.id;
+        const img = document.createElement('img');
+        img.src = b.url;
+        el.appendChild(img);
+        const overlay = document.createElement('div');
+        overlay.className = 'card-overlay';
+        overlay.textContent = new Date(b.createdAt).toLocaleString();
+        el.appendChild(overlay);
+        boxesGrid.appendChild(el);
+
+        // タップで中身一覧へ
+        el.addEventListener('click', ()=>openBox(b.id));
+        attachLongPress(el, ()=>confirmDeleteBox(b.id));
+      });
+    }
+
+    function renderItems(){
+      itemsGrid.innerHTML = '';
+      items.slice().reverse().forEach(it=>{
+        const el = document.createElement('div');
+        el.className = 'item-card';
+        el.dataset.id = it.id;
+        const img = document.createElement('img');
+        img.src = it.url;
+        el.appendChild(img);
+        itemsGrid.appendChild(el);
+
+        el.addEventListener('click', ()=>openItem(it.id));
+        attachLongPress(el, ()=>openItemMenu(it.id));
+      });
+    }
+
+    // 長押しユーティリティ
+    function attachLongPress(el, onLong){
+      let timer = null;
+      let moved = false;
+      const start = (e)=>{
+        moved = false;
+        timer = setTimeout(()=>{ el.classList.add('selected'); onLong(); }, 600);
+      };
+      const cancel = ()=>{ clearTimeout(timer); timer=null; el.classList.remove('selected'); };
+      el.addEventListener('touchstart', start);
+      el.addEventListener('mousedown', start);
+      el.addEventListener('touchmove', ()=>{ moved=true; cancel(); });
+      el.addEventListener('mousemove', ()=>{ if(timer) moved=true; });
+      el.addEventListener('touchend', cancel);
+      el.addEventListener('mouseup', cancel);
+      el.addEventListener('mouseleave', cancel);
+    }
+
+    // 操作：箱を開く
+    function openBox(boxId){
+      // 中身一覧をフィルタして表示
+      const filtered = items.filter(i=>i.boxId===boxId);
+      // render items with filtered set
+      itemsGrid.innerHTML = '';
+      filtered.slice().reverse().forEach(it=>{
+        const el = document.createElement('div');
+        el.className = 'item-card';
+        el.dataset.id = it.id;
+        const img = document.createElement('img');
+        img.src = it.url;
+        el.appendChild(img);
+        itemsGrid.appendChild(el);
+        el.addEventListener('click', ()=>openItem(it.id));
+        attachLongPress(el, ()=>openItemMenu(it.id));
+      });
+      boxesView.style.display = 'none';
+      itemsView.style.display = '';
+    }
+
+    // アイテム詳細
+    let currentItem = null;
+    function openItem(itemId){
+      const it = items.find(x=>x.id===itemId);
+      if(!it) return;
+      currentItem = it;
+      detailPhoto.style.backgroundImage = `url('${it.url}')`;
+      detailView.style.display = 'flex';
+      boxesView.style.display = 'none';
+      itemsView.style.display = 'none';
+    }
+
+    seeBoxBtn.addEventListener('click', ()=>{
+      if(!currentItem) return;
+      const box = boxes.find(b=>b.id===currentItem.boxId);
+      if(!box){ showModal('このアイテムはまだ箱に紐づいていません'); return; }
+      // 外観写真画面へ（簡易的にモーダルで表示）
+      showModal(`<div style="text-align:center"><img src="${box.url}" style="width:220px;height:auto;border-radius:12px;display:block;margin:0 auto 12px;"><div class="muted">撮影: ${new Date(box.createdAt).toLocaleString()}</div><div style="margin-top:12px;"><button id="openBoxItems" class="big-btn" style="width:160px;">この箱の中身を見る</button></div></div>`);
+      // ボタンイベントはモーダル表示後にバインド
+      setTimeout(()=>{ const btn = document.getElementById('openBoxItems'); if(btn) btn.addEventListener('click', ()=>{ modal.style.display='none'; openBox(box.id); }); },50);
+    });
+
+    // アイテム長押しメニュー
+    function openItemMenu(itemId){
+      const it = items.find(x=>x.id===itemId);
+      if(!it) return;
+      modalContent.innerHTML = `
+        <div style="font-weight:700;margin-bottom:8px;">アイテム操作</div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button id="moveBtn" class="big-btn" style="background:#fff;color:var(--primary);">移動（保管場所変更）</button>
+          <button id="delBtn" class="big-btn" style="background:#fff;color:#d23;">削除</button>
+        </div>
+      `;
+      modal.style.display='flex';
+      modalClose.focus();
+      document.getElementById('moveBtn').addEventListener('click', ()=>{ modal.style.display='none'; openMovePicker(itemId); });
+      document.getElementById('delBtn').addEventListener('click', ()=>{ modal.style.display='none'; confirmDeleteItem(itemId); });
+    }
+
+    // 移動ピッカー（外観写真グリッドを表示して選択）
+    function openMovePicker(itemId){
+      // build grid of boxes
+      if(boxes.length===0){ showModal('移動先の箱がありません。まず箱を追加してください。'); return; }
+      let html = '<div style="font-weight:700;margin-bottom:8px;">移動先を選んでください</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">';
+      boxes.slice().reverse().forEach(b=>{
+        html += `<div style="border-radius:10px;overflow:hidden;cursor:pointer;" data-id="${b.id}"><img src="${b.url}" style="width:100%;height:80px;object-fit:cover;display:block;"></div>`;
+      });
+      html += '</div>';
+      modalContent.innerHTML = html;
+      modal.style.display='flex';
+      // bind clicks
+      setTimeout(()=>{
+        modalContent.querySelectorAll('[data-id]').forEach(el=>{
+          el.addEventListener('click', ()=>{
+            const toId = el.dataset.id;
+            const it = items.find(x=>x.id===itemId);
+            if(it){ it.boxId = toId; showModal('移動しました'); renderItems(); renderBoxes(); setTimeout(()=>modal.style.display='none',600); }
+          });
+        });
+      },50);
+    }
+
+    // 削除確認
+    function confirmDeleteBox(boxId){
+      modalContent.innerHTML = `<div style="font-weight:700;margin-bottom:8px;">この箱を削除しますか？</div><div class="muted">箱を削除しても、端末の写真ファイルは端末側で管理してください。</div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;"><button id="cancelDel" class="big-btn" style="background:#f3f6fb;color:var(--primary);width:auto;padding:8px 12px;">キャンセル</button><button id="okDel" class="big-btn" style="background:#fff;color:#d23;width:auto;padding:8px 12px;">削除</button></div>`;
+      modal.style.display='flex';
+      setTimeout(()=>{
+        document.getElementById('cancelDel').addEventListener('click', ()=>modal.style.display='none');
+        document.getElementById('okDel').addEventListener('click', ()=>{
+          // 削除：箱を削除し、紐づくitemsはboxIdを null にする
+          boxes = boxes.filter(b=>b.id!==boxId);
+          items.forEach(it=>{ if(it.boxId===boxId) it.boxId = null; });
+          renderBoxes(); renderItems();
+          modal.style.display='none';
+        });
+      },50);
+    }
+
+    function confirmDeleteItem(itemId){
+      modalContent.innerHTML = `<div style="font-weight:700;margin-bottom:8px;">このアイテムを削除しますか？</div><div class="muted">端末の写真ファイルは端末側で管理してください。Web上の参照のみ削除されます。</div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;"><button id="cancelDel" class="big-btn" style="background:#f3f6fb;color:var(--primary);width:auto;padding:8px 12px;">キャンセル</button><button id="okDel" class="big-btn" style="background:#fff;color:#d23;width:auto;padding:8px 12px;">削除</button></div>`;
+      modal.style.display='flex';
+      setTimeout(()=>{
+        document.getElementById('cancelDel').addEventListener('click', ()=>modal.style.display='none');
+        document.getElementById('okDel').addEventListener('click', ()=>{
+          items = items.filter(i=>i.id!==itemId);
+          renderItems();
+          modal.style.display='none';
+        });
+      },50);
+    }
+
+    // モーダル表示ユーティリティ
+    function showModal(html){
+      modalContent.innerHTML = html;
+      modal.style.display = 'flex';
+    }
+    modalClose.addEventListener('click', ()=>modal.style.display='none');
+    modal.addEventListener('click', (e)=>{ if(e.target===modal) modal.style.display='none'; });
+
+    // ファイル追加（写真追加）
+    fab.addEventListener('click', ()=>fileInput.click());
+    fileInput.addEventListener('change', async (e)=>{
+      const f = e.target.files[0];
+      if(!f) return;
+      const url = URL.createObjectURL(f);
+      // 簡易フロー：ユーザーに「箱に追加するか」「新規箱を作るか」を選ばせる
+      modalContent.innerHTML = `<div style="font-weight:700;margin-bottom:8px;">どこに保存しますか？</div><div style="display:flex;flex-direction:column;gap:8px;"><button id="newBox" class="big-btn" style="background:#fff;color:var(--primary);">新しい収納ボックスとして追加</button><button id="toBox" class="big-btn" style="background:#fff;color:var(--primary);">既存の箱に追加</button></div>`;
+      modal.style.display='flex';
+      setTimeout(()=>{
+        document.getElementById('newBox').addEventListener('click', ()=>{
+          const id = uid();
+          boxes.push({id, url, createdAt:Date.now()});
+          // 自動で中身も追加（紐づけ）
+          items.push({id: uid(), url, boxId: id, createdAt: Date.now()});
+          renderBoxes(); renderItems();
+          modal.style.display='none';
+        });
+        document.getElementById('toBox').addEventListener('click', ()=>{
+          if(boxes.length===0){ showModal('箱がありません。まず新しい箱を作成します。'); return; }
+          // show boxes to pick
+          let html = '<div style="font-weight:700;margin-bottom:8px;">追加先を選んでください</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">';
+          boxes.slice().reverse().forEach(b=>{
+            html += `<div style="border-radius:10px;overflow:hidden;cursor:pointer;" data-id="${b.id}"><img src="${b.url}" style="width:100%;height:80px;object-fit:cover;display:block;"></div>`;
+          });
+          html += '</div>';
+          modalContent.innerHTML = html;
+          setTimeout(()=>{
+            modalContent.querySelectorAll('[data-id]').forEach(el=>{
+              el.addEventListener('click', ()=>{
+                const toId = el.dataset.id;
+                items.push({id: uid(), url, boxId: toId, createdAt: Date.now()});
+                renderItems(); renderBoxes();
+                modal.style.display='none';
+              });
+            });
+          },50);
+        });
+      },50);
+      // reset input
+      fileInput.value = '';
+    });
+
+    // ホームボタンで index.html に戻る
+    homeBtn.addEventListener('click', ()=>{ location.href = 'index.html'; });
+
+    // 初期レンダリング
+    renderBoxes();
+    renderItems();
+
+    // デバッグ用：サンプル画像を自動追加（実際は不要）
+    // もしフォルダに sample1.jpg 等があれば読み込ませることも可能
+  })();
+  </script>
+</body>
+</html>
